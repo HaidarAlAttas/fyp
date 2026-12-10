@@ -1,0 +1,7 @@
+# Your Mac's virtual environment: thousands of files, rebuildable from requirements.txt
+.venv/
+# Practice snapshots and manifests: data, not code
+data/
+# Python's compiled bytecode cache
+__pycache__/
+*.pyc

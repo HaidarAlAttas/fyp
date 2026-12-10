@@ -1,0 +1,24 @@
+[Unit]
+Description=MoveKL GTFS-Realtime vehicle position collector (raw history)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=movekl
+Group=movekl
+WorkingDirectory=/opt/movekl/collector
+EnvironmentFile=-/etc/movekl/collector.env
+ExecStart=/opt/movekl/venv/bin/python /opt/movekl/collector/collector.py
+Restart=always
+RestartSec=10
+
+# Hardening: the service can only write to the data folder
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+ReadWritePaths=/data/movekl
+
+[Install]
+WantedBy=multi-user.target
