@@ -47,10 +47,12 @@ BASE_URL = os.environ.get(
     "MOVEKL_BASE_URL", "https://api.data.gov.my/gtfs-realtime/vehicle-position"
 ).rstrip("/")
 
+# The "/" before "?" matters: without it data.gov.my answers "301 Moved Permanently"
+# and every poll costs two requests against the 4/min limit (checked 14 Dec 2026).
 FEED_PATHS = {
-    "rapid-bus-kl": "/prasarana?category=rapid-bus-kl",
-    "rapid-bus-mrtfeeder": "/prasarana?category=rapid-bus-mrtfeeder",
-    "ktmb": "/ktmb",
+    "rapid-bus-kl": "/prasarana/?category=rapid-bus-kl",
+    "rapid-bus-mrtfeeder": "/prasarana/?category=rapid-bus-mrtfeeder",
+    "ktmb": "/ktmb",  # not checked yet - test for a redirect before enabling it
 }
 
 DATA_DIR = Path(os.environ.get("MOVEKL_DATA_DIR", "/data/movekl/raw"))
@@ -122,6 +124,7 @@ class Collector:
             self.session.headers["Authorization"] = f"Token {API_TOKEN}"
         self.last_hash: dict[str, str] = {}
         self.backoff_429 = 0
+        self.warned_redirect: set = set()  # feeds we already warned about
 
     # ------------------------------------------------------------------
     def fetch(self, feed: str) -> float:
@@ -139,6 +142,16 @@ class Collector:
             return 0
         rec["latency_ms"] = int((time.monotonic() - t0) * 1000)
         rec["http_status"] = resp.status_code
+
+        # requests follows redirects silently; record them, because each one is an
+        # extra request against the rate limit and means the API address has moved.
+        if resp.history:
+            rec["redirects"] = [r.status_code for r in resp.history]
+            rec["final_url"] = resp.url
+            if feed not in self.warned_redirect:
+                self.warned_redirect.add(feed)
+                log.warning("%s was redirected %s to %s - update FEED_PATHS to that address "
+                            "so each poll is a single request", feed, rec["redirects"], resp.url)
 
         if resp.status_code == 429:
             self.backoff_429 += 1
