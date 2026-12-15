@@ -17,9 +17,11 @@ BASE = "https://api.data.gov.my/gtfs-realtime/vehicle-position"
 
 # WHY a dict from feed name to URL: the name used for the folders and the URL now live
 # together, so they can never get out of sync (lesson 3, YOUR TURN 3).
+# The "/" before "?" matters: without it data.gov.my answers 301 (a redirect) and each
+# request becomes two. See the redirect check you did on the server.
 FEEDS = {
-    "rapid-bus-kl": BASE + "/prasarana?category=rapid-bus-kl",
-    "rapid-bus-mrtfeeder": BASE + "/prasarana?category=rapid-bus-mrtfeeder",
+    "rapid-bus-kl": BASE + "/prasarana/?category=rapid-bus-kl",
+    "rapid-bus-mrtfeeder": BASE + "/prasarana/?category=rapid-bus-mrtfeeder",
 }
 
 # WHY 15 seconds: the GTFS Realtime API allows 4 requests per minute IN TOTAL.

@@ -8,7 +8,9 @@ import time
 
 import requests
 
-URL = "https://api.data.gov.my/gtfs-realtime/vehicle-position/prasarana?category=rapid-bus-kl"
+# The "/" before "?" matters: without it data.gov.my answers 301 (a redirect) and each
+# request becomes two. See the redirect check you did on the server.
+URL = "https://api.data.gov.my/gtfs-realtime/vehicle-position/prasarana/?category=rapid-bus-kl"
 
 start = time.perf_counter()
 

@@ -11,7 +11,7 @@ from datetime import datetime, timedelta, timezone
 import requests
 from google.transit import gtfs_realtime_pb2
 
-URL = "https://api.data.gov.my/gtfs-realtime/vehicle-position/prasarana?category=rapid-bus-kl"
+URL = "https://api.data.gov.my/gtfs-realtime/vehicle-position/prasarana/?category=rapid-bus-kl"
 KL = timezone(timedelta(hours=8))  # Malaysia is UTC+8 all year (no daylight saving)
 
 response = requests.get(URL, timeout=20)

@@ -12,7 +12,7 @@ from pathlib import Path
 
 import requests
 
-URL = "https://api.data.gov.my/gtfs-realtime/vehicle-position/prasarana?category=rapid-bus-kl"
+URL = "https://api.data.gov.my/gtfs-realtime/vehicle-position/prasarana/?category=rapid-bus-kl"
 FEED = "rapid-bus-kl"
 
 # WHY Path(__file__).parent: the "data" folder is always next to this script,
