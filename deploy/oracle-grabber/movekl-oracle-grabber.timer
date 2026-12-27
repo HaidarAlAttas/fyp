@@ -1,0 +1,10 @@
+[Unit]
+Description=MoveKL: try for the free Oracle ARM server every 15 minutes
+
+[Timer]
+OnCalendar=*:0/15
+# Up to 3 minutes of random delay, so we don't hit Oracle at the same second as everyone else
+RandomizedDelaySec=180
+
+[Install]
+WantedBy=timers.target

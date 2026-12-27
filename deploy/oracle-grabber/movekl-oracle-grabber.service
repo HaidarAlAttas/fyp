@@ -1,0 +1,24 @@
+[Unit]
+Description=MoveKL: one attempt to create the free Oracle ARM server
+After=network-online.target
+Wants=network-online.target
+# Skip silently once the grabber has stopped itself
+ConditionPathExists=!/var/lib/movekl-oracle-grabber/STOP
+
+[Service]
+Type=oneshot
+User=movekl-oci
+Group=movekl-oci
+StateDirectory=movekl-oracle-grabber
+ExecStart=/opt/movekl/oci-venv/bin/python /opt/movekl/repo/deploy/oracle-grabber/grab_a1.py
+TimeoutStartSec=15min
+
+# The collector on this small server always comes first
+Nice=10
+MemoryMax=300M
+
+# Hardening: can only write to its own state folder
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
