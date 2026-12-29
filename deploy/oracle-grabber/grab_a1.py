@@ -3,11 +3,11 @@
 MoveKL - Oracle ARM server grabber.
 
 Oracle's free ARM servers (VM.Standard.A1.Flex) are often "Out of capacity".
-A systemd timer runs this script every 15 minutes. Each run makes ONE attempt
-to create the server, then exits:
+A systemd timer runs this script every 15 minutes. Each run asks for the full
+size first, then for the smaller ones, and exits:
 
     server created      -> alert you, stop for good
-    out of capacity     -> try again on the next run
+    out of capacity     -> try the next size, then all again on the next run
     429 rate limited    -> stay quiet for 30 min, 1 h, 2 h ... (max 6 h)
     temporary problem   -> try again on the next run
     anything else       -> alert you, stop (retrying cannot fix a wrong setting)
@@ -31,6 +31,7 @@ import sys
 import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from typing import NamedTuple
 
 import oci
 import requests
@@ -48,6 +49,9 @@ MAX_OCPUS, MAX_MEMORY_GB, MAX_BOOT_GB = 2, 12, 200
 GONE = {"TERMINATING", "TERMINATED"}
 WAIT_RUNNING_SEC = 300
 POLL_SEC = 15
+# Requests close together are what Oracle rate limits, so pause between two sizes
+PAUSE_SEC = 60
+SMALLER_OFF_HOURS = 6
 
 log = logging.getLogger("oracle-grabber")
 
@@ -56,14 +60,34 @@ class SetupError(Exception):
     """Something in the settings or the Oracle account must be fixed by a person."""
 
 
+class Size(NamedTuple):
+    ocpus: float
+    memory_gb: float
+
+    def __str__(self) -> str:
+        return f"{self.ocpus:g} OCPU / {self.memory_gb:g} GB"
+
+
 # --------------------------------------------------------------------------
 # Settings
 # --------------------------------------------------------------------------
+def parse_sizes(text: str) -> list[Size]:
+    """'1:12,1:6' -> [Size(1, 12), Size(1, 6)]"""
+    sizes = []
+    for part in text.replace(" ", "").split(","):
+        if part:
+            match = re.fullmatch(r"(\d+):(\d+)", part)
+            if not match:
+                raise SetupError(f"SMALLER_SIZES must look like 1:12,1:6 (OCPU:memory GB), not {text!r}.")
+            sizes.append(Size(int(match[1]), int(match[2])))
+    return sizes
+
+
 def load_settings() -> dict:
     """Read KEY=VALUE lines from grabber.env, fill in defaults, enforce the free limits."""
     settings = {
-        "SERVER_NAME": "movekl-server", "OCPUS": "2", "MEMORY_GB": "12", "BOOT_VOLUME_GB": "150",
-        "VCN_NAME": "movekl-vcn", "UBUNTU_VERSION": "24.04", "SSH_PUBLIC_KEY": "",
+        "SERVER_NAME": "movekl-server", "OCPUS": "2", "MEMORY_GB": "12", "SMALLER_SIZES": "1:12,1:6",
+        "BOOT_VOLUME_GB": "150", "VCN_NAME": "movekl-vcn", "UBUNTU_VERSION": "24.04", "SSH_PUBLIC_KEY": "",
         "TELEGRAM_BOT_TOKEN": "", "TELEGRAM_CHAT_ID": "",
     }
     path = CONFIG_DIR / "grabber.env"
@@ -80,7 +104,8 @@ def load_settings() -> dict:
             settings[key] = int(settings[key])
     except ValueError:
         raise SetupError(f"{key} must be a whole number, not {settings[key]!r}.") from None
-    if not (1 <= settings["OCPUS"] <= MAX_OCPUS and 1 <= settings["MEMORY_GB"] <= MAX_MEMORY_GB
+    settings["SIZES"] = [Size(settings["OCPUS"], settings["MEMORY_GB"]), *parse_sizes(settings["SMALLER_SIZES"])]
+    if not (all(1 <= s.ocpus <= MAX_OCPUS and 1 <= s.memory_gb <= MAX_MEMORY_GB for s in settings["SIZES"])
             and 50 <= settings["BOOT_VOLUME_GB"] <= MAX_BOOT_GB):
         raise SetupError(
             f"Size is outside the Always Free limits (1-{MAX_OCPUS} OCPU, 1-{MAX_MEMORY_GB} GB memory, "
@@ -162,15 +187,14 @@ class Oracle:
             raise SetupError(f"No Canonical Ubuntu {version} image found for {SHAPE}.")
         return images[0]
 
-    def launch(self, settings: dict, domain: str, subnet, image):
+    def launch(self, settings: dict, size: Size, domain: str, subnet, image):
         m = oci.core.models
         return self.compute.launch_instance(m.LaunchInstanceDetails(
             compartment_id=self.compartment,
             availability_domain=domain,
             display_name=settings["SERVER_NAME"],
             shape=SHAPE,
-            shape_config=m.LaunchInstanceShapeConfigDetails(
-                ocpus=settings["OCPUS"], memory_in_gbs=settings["MEMORY_GB"]),
+            shape_config=m.LaunchInstanceShapeConfigDetails(ocpus=size.ocpus, memory_in_gbs=size.memory_gb),
             source_details=m.InstanceSourceViaImageDetails(
                 image_id=image.id, boot_volume_size_in_gbs=settings["BOOT_VOLUME_GB"]),
             create_vnic_details=m.CreateVnicDetails(subnet_id=subnet.id, assign_public_ip=True),
@@ -272,10 +296,51 @@ def stop_for_good(settings: dict, text: str) -> None:
 # --------------------------------------------------------------------------
 # The two modes
 # --------------------------------------------------------------------------
-def server_message(oracle: Oracle, server, state: str) -> str:
+def server_message(oracle: Oracle, server, state: str, full_size: Size) -> str:
     ip = oracle.public_ip(server.id)
-    return (f"Oracle ARM server ready: {server.display_name} ({state}), public IP {ip}. "
+    config = server.shape_config
+    size = Size(config.ocpus, config.memory_in_gbs) if config else "size not reported"
+    note = ""
+    if config and size != full_size:
+        note = (f"It is smaller than the full {full_size}: see 'If you get a smaller server' "
+                "in deploy/oracle-grabber/README.md. ")
+    return (f"Oracle ARM server ready: {server.display_name} ({state}, {size}), public IP {ip}. {note}"
             f"Log in from your Mac: ssh -i ~/.ssh/movekl_oci ubuntu@{ip}")
+
+
+def launch_first_fit(oracle: Oracle, settings: dict, state: dict, now: datetime, *place):
+    """Ask for the full size, then for each smaller one. Returns the server Oracle accepts.
+
+    If there is no room for any of them, raises Oracle's last 'out of capacity' error.
+    """
+    sizes = settings["SIZES"]
+    full_only_until = state.get("full_size_only_until")
+    if full_only_until and now < datetime.fromisoformat(full_only_until):
+        sizes = sizes[:1]
+
+    refused = None
+    for size in sizes:
+        if refused:
+            time.sleep(PAUSE_SEC)
+        try:
+            return oracle.launch(settings, size, *place)
+        except oci.exceptions.ServiceError as exc:
+            kind = classify(exc)
+            if kind == "throttled" and refused:
+                # The extra requests were too many. Leave them out for a while: the full size
+                # keeps its attempt every 15 minutes, so asking for less never costs us chances.
+                state["full_size_only_until"] = (now + timedelta(hours=SMALLER_OFF_HOURS)).isoformat(
+                    timespec="seconds")
+                log.warning("rate limited on a smaller size, only asking for the full size for %d hours",
+                            SMALLER_OFF_HOURS)
+                raise refused from None
+            # WHY only "capacity" moves on to the next size: it is a clear no. After a lost reply
+            # or another 5xx the server may exist anyway, and asking again could create two.
+            if kind != "capacity":
+                raise
+            log.info("no room for %s", size)
+            refused = exc
+    raise refused
 
 
 def attempt(settings: dict) -> int:
@@ -293,7 +358,7 @@ def attempt(settings: dict) -> int:
         # lost, the server shows up here, and we must not create a second one.
         servers = oracle.existing_servers()
         if servers:
-            text = server_message(oracle, servers[0], servers[0].lifecycle_state)
+            text = server_message(oracle, servers[0], servers[0].lifecycle_state, settings["SIZES"][0])
             log.info(text)
             stop_for_good(settings, text)
             result = "server exists"
@@ -301,14 +366,14 @@ def attempt(settings: dict) -> int:
             domain = oracle.availability_domain()
             subnet = oracle.public_subnet(settings["VCN_NAME"])
             image = oracle.ubuntu_image(settings["UBUNTU_VERSION"])
-            server = oracle.launch(settings, domain, subnet, image)
+            server = launch_first_fit(oracle, settings, state, now, domain, subnet, image)
             log.info("Oracle accepted the request, waiting for the server to start")
             started = oracle.wait_until_started(server.id)
             if started in GONE:
                 result = "capacity"
                 log.info("Oracle accepted the request, then dropped it. Will try again")
             else:
-                text = server_message(oracle, server, started)
+                text = server_message(oracle, server, started, settings["SIZES"][0])
                 log.info(text)
                 stop_for_good(settings, text)
                 result = "server created"
@@ -340,8 +405,9 @@ def attempt(settings: dict) -> int:
 
 def check(settings: dict) -> int:
     """Test every step except the last one (creating the server)."""
-    print(f"[ok] settings: {settings['SERVER_NAME']}, {settings['OCPUS']} OCPU, {settings['MEMORY_GB']} GB memory, "
-          f"{settings['BOOT_VOLUME_GB']} GB disk (inside the Always Free limits)")
+    print(f"[ok] settings: {settings['SERVER_NAME']}, {settings['BOOT_VOLUME_GB']} GB disk "
+          "(inside the Always Free limits)")
+    print(f"[ok] sizes to try, best first: {', then '.join(map(str, settings['SIZES']))}")
     oracle = Oracle(load_oci_config())
     domain = oracle.availability_domain()
     print(f"[ok] Oracle login works: region {oracle.region}, availability domain {domain}")
