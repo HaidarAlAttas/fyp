@@ -11,6 +11,16 @@ When it succeeds it alerts you and stops.
 | `grabber.env.example` | Settings, copied to `/etc/movekl/oracle-grabber/grabber.env` |
 | `movekl-oracle-grabber.timer` / `.service` | Runs the script every 15 minutes |
 
+## Messages you get on Telegram
+
+| Message | When |
+|---|---|
+| `Oracle ARM server ready` | It got a server. Sent once, then the grabber stops |
+| `Oracle grabber stopped` | Something needs fixing. Sent once, then the grabber stops |
+| `Oracle grabber: still trying` | Once a day, just after 9 am in KL, so you know it is alive |
+
+No message by 9:30 am? Then it is not running: look at the log (see "Everyday commands").
+
 ## Which sizes it asks for
 
 | Order | Size | Why |
@@ -87,6 +97,7 @@ sudo systemctl enable --now movekl-oracle-grabber.timer
 ```bash
 journalctl -u movekl-oracle-grabber -n 20                     # recent attempts
 systemctl list-timers movekl-oracle-grabber.timer             # when is the next one?
+sudo systemctl start movekl-oracle-grabber.service            # one attempt right now (2-3 min)
 sudo cat /var/lib/movekl-oracle-grabber/state.json            # attempts so far, last result
 sudo cat /var/lib/movekl-oracle-grabber/STOP                  # why did it stop?
 sudo rm /var/lib/movekl-oracle-grabber/STOP                   # fixed it, carry on trying

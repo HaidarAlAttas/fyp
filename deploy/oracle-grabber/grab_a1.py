@@ -13,6 +13,7 @@ size first, then for the smaller ones, and exits:
     anything else       -> alert you, stop (retrying cannot fix a wrong setting)
 
 "Stop" means writing a STOP file. While it exists, every run does nothing.
+Once a day it also sends "still trying", so you can tell "Oracle is full" from "broken".
 
     python grab_a1.py --check   test the whole setup, create nothing
     python grab_a1.py           make one attempt (this is what the timer runs)
@@ -52,6 +53,8 @@ POLL_SEC = 15
 # Requests close together are what Oracle rate limits, so pause between two sizes
 PAUSE_SEC = 60
 SMALLER_OFF_HOURS = 6
+KL = timezone(timedelta(hours=8))
+DAILY_HOUR = 9  # the daily message goes out on the first run after 9 am in KL
 
 log = logging.getLogger("oracle-grabber")
 
@@ -83,22 +86,27 @@ def parse_sizes(text: str) -> list[Size]:
     return sizes
 
 
-def load_settings() -> dict:
-    """Read KEY=VALUE lines from grabber.env, fill in defaults, enforce the free limits."""
+def read_settings_file() -> dict:
+    """KEY=VALUE lines from grabber.env on top of the defaults. Nothing is checked yet."""
     settings = {
         "SERVER_NAME": "movekl-server", "OCPUS": "2", "MEMORY_GB": "12", "SMALLER_SIZES": "1:12,1:6",
         "BOOT_VOLUME_GB": "150", "VCN_NAME": "movekl-vcn", "UBUNTU_VERSION": "24.04", "SSH_PUBLIC_KEY": "",
         "TELEGRAM_BOT_TOKEN": "", "TELEGRAM_CHAT_ID": "",
     }
     path = CONFIG_DIR / "grabber.env"
-    if not path.exists():
-        raise SetupError(f"{path} not found. Run install.sh first.")
-    for line in path.read_text(encoding="utf-8").splitlines():
+    for line in path.read_text(encoding="utf-8").splitlines() if path.exists() else []:
         line = line.strip()
         if line and not line.startswith("#") and "=" in line:
             key, value = line.split("=", 1)
             settings[key.strip()] = value.strip().strip("'\"")
+    return settings
 
+
+def load_settings() -> dict:
+    """The settings, checked: complete and inside the free limits. Otherwise a SetupError."""
+    if not (CONFIG_DIR / "grabber.env").exists():
+        raise SetupError(f"{CONFIG_DIR / 'grabber.env'} not found. Run install.sh first.")
+    settings = read_settings_file()
     try:
         for key in ("OCPUS", "MEMORY_GB", "BOOT_VOLUME_GB"):
             settings[key] = int(settings[key])
@@ -269,11 +277,11 @@ def save_state(state: dict) -> None:
     os.replace(tmp, STATE_FILE)
 
 
-def telegram(settings: dict, text: str) -> bool:
+def telegram(settings: dict, text: str, tries: int = 3, wait_sec: int = 5) -> bool:
     if not (settings.get("TELEGRAM_BOT_TOKEN") and settings.get("TELEGRAM_CHAT_ID")):
         return False
     url = f"https://api.telegram.org/bot{settings['TELEGRAM_BOT_TOKEN']}/sendMessage"
-    for attempt in range(3):
+    for number in range(tries):
         try:
             reply = requests.post(url, json={"chat_id": settings["TELEGRAM_CHAT_ID"], "text": text}, timeout=20)
             if reply.ok:
@@ -282,15 +290,35 @@ def telegram(settings: dict, text: str) -> bool:
         except requests.RequestException as exc:
             problem = type(exc).__name__  # never log the full error: it contains the bot token
         log.warning("Telegram message failed (%s)", problem)
-        if attempt < 2:
-            time.sleep(5)
+        if number < tries - 1:
+            time.sleep(wait_sec)
     return False
 
 
 def stop_for_good(settings: dict, text: str) -> None:
     # The STOP file comes first: even if the alert fails, no second server is ever created.
     STOP_FILE.write_text(f"{datetime.now(timezone.utc):%Y-%m-%d %H:%M} UTC\n{text}\n", encoding="utf-8")
-    telegram(settings, text)
+    telegram(settings, text, tries=6, wait_sec=60)  # sent only once, so it must not get lost
+
+
+def daily_message(settings: dict) -> None:
+    """One message a day. WHY: otherwise "Oracle is still full" and "broken" both look like silence."""
+    state, now = load_state(), datetime.now(KL)
+    today, last = now.date().isoformat(), state.get("last_daily")
+    # The very first message does not wait for the hour, so you see at once that it works
+    if last == today or (last and now.hour < DAILY_HOUR):
+        return
+    since = datetime.fromisoformat(state["first_attempt"]).astimezone(KL)
+    tries = f"Tries so far: {state['attempts']} (since {since:%d %b})."
+    if state.get("tally", {}).get("capacity"):
+        text = f"Oracle grabber: still trying, no free server yet. {tries} Nothing for you to do."
+    else:
+        text = (f"Oracle grabber: still running, but Oracle gave no normal answer since the last message. {tries} "
+                "Check the log: journalctl -u movekl-oracle-grabber -n 20")
+    if telegram(settings, text):
+        log.info("sent the daily message")
+        state.update(last_daily=today, tally={})
+        save_state(state)
 
 
 # --------------------------------------------------------------------------
@@ -399,6 +427,8 @@ def attempt(settings: dict) -> int:
     state["attempts"] = state.get("attempts", 0) + 1
     state.setdefault("first_attempt", now.isoformat(timespec="seconds"))
     state.update(last_attempt=now.isoformat(timespec="seconds"), last_result=result)
+    tally = state.setdefault("tally", {})  # results since the last daily message
+    tally[result] = tally.get(result, 0) + 1
     save_state(state)
     return code
 
@@ -480,10 +510,15 @@ def main() -> int:
         try:
             settings = load_settings()
         except SetupError as exc:
-            log.error("%s", exc)
-            stop_for_good({}, str(exc))
+            text = f"Oracle grabber stopped, it needs you to fix something. {exc}"
+            log.error(text)
+            # The Telegram lines may be fine even if another line is wrong, so still use them
+            stop_for_good(read_settings_file(), text)
             return 1
-        return attempt(settings)
+        code = attempt(settings)
+        if not STOP_FILE.exists():  # stopping sends its own message
+            daily_message(settings)
+        return code
 
 
 if __name__ == "__main__":
