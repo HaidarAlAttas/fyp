@@ -10,7 +10,7 @@ import requests
 
 # The "/" before "?" matters: without it data.gov.my answers 301 (a redirect) and each
 # request becomes two. See the redirect check you did on the server.
-URL = "https://api.data.gov.my/gtfs-realtime/vehicle-position/prasarana/?category=rapid-bus-kl"
+URL = "https://api.data.gov.my/gtfs-realtime/vehicle-position/prasarana/?category=rapid-bus-mrtfeeder"
 
 start = time.perf_counter()
 
@@ -44,6 +44,7 @@ print("First 60 bytes:", response.content[:60])
 # YOUR TURN
 # 1. Change the URL to category=rapid-bus-mrtfeeder and run again.
 #    Which feed is bigger? Why do you think so?
+# MRT feeder is smaller because it has fewer lines and vehicle
 # 2. Print every response header:
 #        for name, value in response.headers.items():
 #            print(name, "=", value)
@@ -52,3 +53,8 @@ print("First 60 bytes:", response.content[:60])
 #    Why might it stay the same for a while? (Hint: how often does the feed update?)
 #
 # Rule: run this by hand only. The API allows 4 requests per minute.
+
+print ("---------------------------------")
+for name, value in response.headers.items():
+    print(name, "=", value)
+print ("---------------------------------")

@@ -9,31 +9,39 @@ import gzip
 import os
 from datetime import datetime, timezone
 from pathlib import Path
+from google.transit import gtfs_realtime_pb2
 
 import requests
 
-URL = "https://api.data.gov.my/gtfs-realtime/vehicle-position/prasarana/?category=rapid-bus-kl"
+# we did this to make sure that we use the same name to prevent silent error if the FEED input is wrong (very dangerous error) and to ensure
+# single source of truth
 FEED = "rapid-bus-kl"
+URL = f"https://api.data.gov.my/gtfs-realtime/vehicle-position/prasarana/?category={FEED}"
 
 # WHY Path(__file__).parent: the "data" folder is always next to this script,
 # no matter which folder you run the command from.
 DATA_DIR = Path(__file__).parent / "data"
 
 
+# to create a name for the file
 def snapshot_path(feed: str, fetched_at: datetime) -> Path:
     """data/vehicle_positions/<feed>/YYYY/MM/DD/<feed>_YYYYMMDDTHHMMSSZ.pb.gz"""
     # WHY UTC: one clock for everything. Servers, PostgreSQL and Python all default to
     # UTC, and mixing time zones is one of the most common data bugs. "Z" means UTC.
     # WHY this stamp format: sorting file names alphabetically = sorting them by time.
+
+    # this is for each second and the "Z" is for UTC
     stamp = fetched_at.strftime("%Y%m%dT%H%M%SZ")
 
     # WHY one folder per day: 2 feeds x 2 snapshots a minute = ~5,760 files a day,
     # about a million in 6 months. One giant folder gets slow to list. Daily folders
     # make "process yesterday" (your Airflow job), backups and clean-up easy.
+
+    # this is for the folders by each day so that queries is much more faster
     day_folder = fetched_at.strftime("%Y/%m/%d")
     return DATA_DIR / "vehicle_positions" / feed / day_folder / f"{feed}_{stamp}.pb.gz"
 
-
+ # to save the file
 def write_atomic(path: Path, data: bytes) -> None:
     """Write a file so that it is either complete or not there at all."""
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -45,6 +53,16 @@ def write_atomic(path: Path, data: bytes) -> None:
     with open(tmp, "wb") as fh:
         fh.write(data)
     os.replace(tmp, path)
+
+def load_snapshot(path):
+    with gzip.open(path, "rb") as file:
+        data = file.read()
+        assert data, "File is empty"
+
+    feed = gtfs_realtime_pb2.FeedMessage()
+    feed.ParseFromString(data)
+
+    return feed
 
 
 def main() -> None:
@@ -75,6 +93,8 @@ def main() -> None:
         assert fh.read() == raw, "saved file differs from the response!"
     print("Read-back check OK: the saved file is identical to what the API sent.")
 
+    feed = load_snapshot(path)
+    print(" Amount of vehicles contained in the file: ", len(feed.entity))
 
 # WHY this "if": lesson 4 IMPORTS snapshot_path() and write_atomic() from this file.
 # Without the "if", importing would also run main() and make an extra request.

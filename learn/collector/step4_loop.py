@@ -19,9 +19,13 @@ BASE = "https://api.data.gov.my/gtfs-realtime/vehicle-position"
 # together, so they can never get out of sync (lesson 3, YOUR TURN 3).
 # The "/" before "?" matters: without it data.gov.my answers 301 (a redirect) and each
 # request becomes two. See the redirect check you did on the server.
+
+# this is an array so its like "key : value"
 FEEDS = {
     "rapid-bus-kl": BASE + "/prasarana/?category=rapid-bus-kl",
     "rapid-bus-mrtfeeder": BASE + "/prasarana/?category=rapid-bus-mrtfeeder",
+    # adding this adds another 15 sec to the counter makes it 45 seconds for each cycle losing a lot of details
+    "ktmb" : BASE + "/ktmb"
 }
 
 # WHY 15 seconds: the GTFS Realtime API allows 4 requests per minute IN TOTAL.
@@ -32,6 +36,7 @@ REQUEST_GAP_SEC = 15
 
 
 def fetch_and_save(feed: str, url: str):
+    """ ni untuk dapatkan file and then save it as path and panjang dia """
     fetched_at = datetime.now(timezone.utc)
     response = requests.get(url, timeout=20)
     response.raise_for_status()  # lesson 5 replaces this crash with proper handling
@@ -39,7 +44,7 @@ def fetch_and_save(feed: str, url: str):
     write_atomic(path, gzip.compress(response.content))
     return path, len(response.content)
 
-
+# none means void macam dalam java and c/c++, no return value
 def main() -> None:
     names = list(FEEDS)
     count = 0
@@ -57,10 +62,11 @@ def main() -> None:
             # back-to-back is a burst, and bursts are what rate limiters punish.
             # Evenly spaced requests stay safely inside the limit.
             feed = names[count % len(names)]
+            feedcount = count % len(names)
             path, size = fetch_and_save(feed, FEEDS[feed])
             count += 1
             # (local time here, only for your screen - the file names stay in UTC)
-            print(f"{datetime.now():%H:%M:%S}  {feed:<20} {size / 1024:6.1f} KB  -> {path.name}")
+            print(f"{feedcount} {datetime.now():%H:%M:%S} {feed:<20} {size / 1024:6.1f} KB  -> {path.name}")
 
             # WHY subtract how long the request took: if a request takes 3 s and we then
             # sleep 15 s, every round is 18 s and we slowly fall behind. Sleeping only

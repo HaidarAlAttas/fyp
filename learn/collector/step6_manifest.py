@@ -45,6 +45,7 @@ def append_manifest(record: dict) -> None:
         fh.write(json.dumps(record) + "\n")
 
 
+
 def feed_stats(raw: bytes) -> dict:
     """Decode just enough to describe the snapshot in the manifest."""
     # WHY try/except here: the RAW file is the source of truth. If decoding ever fails

@@ -1,0 +1,14 @@
+{
+    // The "Python Environments" extension in Antigravity is missing the program that
+    // finds Python, so it keeps asking for an interpreter. The main Python extension
+    // does the job when this one is switched off.
+    "python.useEnvironmentsExtension": false,
+    // The Python that has the lesson libraries (requests, gtfs-realtime-bindings)
+    "python.defaultInterpreterPath": "${workspaceFolder}/learn/collector/.venv/bin/python",
+    "editor.inlineSuggest.edits.allowCodeShifting": "never",
+    "editor.inlineSuggest.edits.renderSideBySide": "never",
+    "editor.suggest.selectionMode": "never",
+    "editor.inlineSuggest.edits.showLongDistanceHint": false,
+    "editor.inlineSuggest.enabled": false,
+    "editor.inlineSuggest.experimental.emptyResponseInformation": false
+}

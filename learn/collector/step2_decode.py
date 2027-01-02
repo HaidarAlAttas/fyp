@@ -47,13 +47,16 @@ vehicles = [e.vehicle for e in feed.entity if e.HasField("vehicle")]
 # WHY "if v.trip.trip_id" and not "is None": protobuf fields are never None.
 # A missing text field comes back as "" and a missing number as 0.
 # So "not filled in" means empty or zero.
+
 with_trip = sum(1 for v in vehicles if v.trip.trip_id)
+
 with_route = sum(1 for v in vehicles if v.trip.route_id)
+
 total = max(len(vehicles), 1)  # avoid dividing by zero when the feed is empty
 
 print("--- summary ---")
 print(f"Vehicles:        {len(vehicles)}")
-print(f"  with trip_id:  {with_trip} ({with_trip / total:.0%})")
+print(f" vehicles with trip_id: {with_trip} ({with_trip / total:.0%})")
 print(f"  with route_id: {with_route} ({with_route / total:.0%})")
 
 # WHY trip_id matters for MoveKL: your delay = where the bus is vs where the TIMETABLE
@@ -73,3 +76,12 @@ print(f"  with route_id: {with_route} ({with_route / total:.0%})")
 #    (position.latitude, vehicle.license_plate, ...). Which ones does MoveKL need?
 # 4. Write down your trip_id percentage. It answers "Does the GTFS-RT feed include
 #    trip_id?" in your project's "Still to verify" list.
+
+print("---------------------")
+print (Counter(v.trip.route_id for v in vehicles).most_common(5))
+print("---------------------")
+ts = feed.header.timestamp
+ages = [ts - v.timestamp for v in vehicles if v.timestamp]
+if ages:
+    print(f"Oldest position: {max(ages) / 60:.1f} minutes")    
+

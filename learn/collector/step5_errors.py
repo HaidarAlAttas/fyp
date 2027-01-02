@@ -16,6 +16,8 @@ import requests
 from step3_save import snapshot_path, write_atomic
 from step4_loop import FEEDS, REQUEST_GAP_SEC
 
+FEEDS["broken"] = FEEDS["rapid-bus-kl"].replace("rapid-bus-kl", "does-not-exist")
+
 MAX_BACKOFF_SEC = 600
 
 
